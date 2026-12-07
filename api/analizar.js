@@ -14,23 +14,43 @@ function sacarJSON(texto) {
 }
 
 async function conGemini(imagen) {
-  const modelo = process.env.GEMINI_MODEL || "gemini-flash-latest";
-  const r = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: PROMPT }, { inline_data: { mime_type: "image/jpeg", data: imagen } }] }],
-        generationConfig: { responseMimeType: "application/json", temperature: 0.2 },
-      }),
+  // Si un modelo está saturado (503) o no existe, prueba el siguiente.
+  const modelos = [process.env.GEMINI_MODEL, "gemini-flash-lite-latest", "gemini-flash-latest", "gemini-2.5-flash-lite"].filter(Boolean);
+  let ultimo = "";
+  for (const modelo of modelos) {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 20000);
+    try {
+      const r = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent`,
+        {
+          method: "POST",
+          signal: ctrl.signal,
+          headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: PROMPT }, { inline_data: { mime_type: "image/jpeg", data: imagen } }] }],
+            generationConfig: { responseMimeType: "application/json", temperature: 0.2 },
+          }),
+        }
+      );
+      if (r.ok) {
+        const j = await r.json();
+        const texto = j?.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("") || "";
+        return sacarJSON(texto);
+      }
+      ultimo = modelo + " " + r.status + ": " + (await r.text()).slice(0, 200);
+      console.error(ultimo);
+      if (r.status === 400 || r.status === 401 || r.status === 403) break;
+    } catch (e) {
+      ultimo = modelo + ": " + e.message;
+      console.error(ultimo);
+    } finally {
+      clearTimeout(t);
     }
-  );
-  if (r.status === 429) { const e = new Error("límite"); e.status = 429; throw e; }
-  if (!r.ok) throw new Error("Gemini " + r.status + ": " + (await r.text()).slice(0, 300));
-  const j = await r.json();
-  const texto = j?.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("") || "";
-  return sacarJSON(texto);
+  }
+  const e = new Error("Gemini no respondió. " + ultimo);
+  if (ultimo.includes(" 429")) e.status = 429;
+  throw e;
 }
 
 async function conClaude(imagen) {
